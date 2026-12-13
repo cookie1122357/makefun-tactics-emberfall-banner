@@ -1,4 +1,10 @@
-// Emberfall Banner hand-in program (Node 22, standard library only).
+// Emberfall Banner — turn-based tactics campaign (systems: 3-map campaign
+// with XP/level carry-over, 5 hero classes + 5 signature abilities,
+// speed-ordered turn queue, terrain cover/high-ground/healing, combat
+// forecast with hit/crit/counter breakdown, enemy AI that hunts the
+// cleric and finishes the wounded with its intent previewed on the board,
+// procedural art + synthesized audio, zero assets, offline).
+// Hand-in program (Node 22, standard library only).
 // Copies this repository's game/ and screenshots/ into the output
 // directory (/output in the grader, MAKEFUN_OUTPUT_DIR locally) and
 // writes dossier.json with the kit's vendored buildDossier, under the

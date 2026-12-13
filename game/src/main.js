@@ -2,6 +2,8 @@
 // activation loop, animation of moves/strikes/abilities, enemy turns,
 // campaign progression across the three maps, and screenshot presets
 // (?shot=) that stage real mid-battle states for the dossier renders.
+// Enemy intent is previewed honestly: computeIntent() runs the same
+// planEnemy() the AI will use, so arrows/labels are its real plan.
 
 import { COLS, ROWS, CLASSES, MAPS } from './data.js';
 import {
@@ -22,7 +24,7 @@ const ui = {
   hover: null, cursor: null, inspect: null, forecast: null,
   prompt: '', promptSub: '', buttons: {}, particles: [], floaters: [],
   projectiles: [], banner: null, bannerT: 0, shake: 0, help: false,
-  muted: false, busy: false,
+  muted: false, busy: false, intent: [],
 };
 let movedFrom = null;
 let generation = 0; // invalidates pending async turns after a restart
@@ -174,7 +176,7 @@ function refreshPrompt() {
     const targets = targetsFrom(state, cur, cur.x, cur.y);
     ui.prompt = targets.length ? 'Choose a target' : 'No foe in range';
     ui.promptSub = targets.length
-      ? 'Click a red foe to strike. Hover for the forecast — survivors counterattack.'
+      ? 'Click a red foe. Hover = forecast; survivors counter.'
       : 'Use ' + ability.name + ', undo the move, or wait.';
     ui.buttons.attack = targets.length > 0;
     ui.buttons.ability = cur.cd === 0;
@@ -182,10 +184,42 @@ function refreshPrompt() {
     ui.buttons.undo = !!movedFrom;
   } else if (ui.mode === 'ability') {
     ui.prompt = ability.name + ' — pick a target';
-    ui.promptSub = ability.desc + ' Esc cancels.';
+    ui.promptSub = ability.kind === 'volley' ? 'Every foe in the 3x3 takes 60% damage. Esc cancels.' : 'Esc cancels.';
     ui.buttons.wait = true;
     ui.buttons.undo = !!movedFrom;
   }
+}
+
+// Preview every living foe's AI plan (same planEnemy the enemy turn
+// runs): attack/ability target, heal target, or the hero it closes on.
+// Labels mark the plans a player must answer first.
+function computeIntent() {
+  const cur = current(state);
+  ui.intent = [];
+  if (!cur || cur.side !== 'player' || state.over) return;
+  const heroes = alive(state, 'player');
+  for (const foe of alive(state, 'enemy')) {
+    if (foe.acted) continue;
+    const plan = planEnemy(state, foe);
+    if (!plan) continue;
+    let to = plan.action && plan.action.target;
+    let label = null, rank = 0;
+    if (to && to.side === 'player') {
+      if (to.cls === 'cleric') { label = 'hunting your cleric!'; rank = 3; }
+      else if (to.hp <= to.maxHp * 0.4) { label = 'finishing the wounded!'; rank = 2; }
+      else { label = 'strikes ' + to.name; rank = 1; }
+    } else if (to && to.side === 'enemy') {
+      label = 'mending allies'; rank = 1;
+    } else {
+      to = heroes.reduce((a, b) => (dist(foe, a) <= dist(foe, b) ? a : b), heroes[0]);
+      const ground = plan.tile;
+      label = 'closing in'; rank = 0;
+      if (ground && (ground.x !== foe.x || ground.y !== foe.y)) label = 'closing in';
+    }
+    ui.intent.push({ from: foe, to, label, rank });
+  }
+  ui.intent.sort((a, b) => b.rank - a.rank);
+  ui.intent.forEach((plan, i) => { if (i >= 3) plan.label = null; });
 }
 
 function setMode(mode) {
@@ -214,6 +248,7 @@ function setMode(mode) {
     }
   }
   refreshPrompt();
+  computeIntent();
 }
 
 async function finishActivation(gen) {
@@ -227,6 +262,7 @@ async function finishActivation(gen) {
 }
 
 function onBattleOver() {
+  ui.intent = [];
   sfx(state.over === 'victory' ? 'victory' : 'defeat');
   log(state, state.over === 'victory' ? 'The field is yours.' : 'The banner falls.');
 }
@@ -515,52 +551,63 @@ function stageShot(name) {
   };
 
   if (name === 'cover') {
-    state = createBattle(0, makeRng('cover'));
-    state.round = 2;
-    place('Bryn', 5, 4, 24, 2); place('Sable', 4, 6, 22); place('Wren', 3, 3, 20);
-    place('Odo', 2, 5, 18); place('Mira', 3, 6, 17);
+    // Cover = the night keep mid-fight: boss, crit pop, statuses, intent.
+    state = createBattle(2, makeRng('cover'));
+    state.round = 4;
+    place('Bryn', 5, 4, 24, 4); place('Sable', 7, 4, 15, 3); place('Wren', 4, 4, 16, 3);
+    place('Odo', 6, 5, 12, 4); place('Mira', 5, 5, 14, 3);
     const foes = state.units.filter((u) => u.side === 'enemy');
-    const spots = [[7, 4, 15], [8, 5, 22], [9, 4, 30], [10, 2, 19], [10, 6, 20], [7, 3, 9]];
+    const spots = [[6, 2, 31], [5, 3, 12], [7, 3, 19], [3, 2, 9], [8, 2, 15], [3, 5, 8], [8, 5, 17]];
     foes.forEach((foe, i) => { foe.x = spots[i][0]; foe.y = spots[i][1]; foe.px = foe.x; foe.py = foe.y; foe.hp = spots[i][2]; });
-    log(state, 'Sable hits Raider for 7.');
-    log(state, 'Wren hits Brute for 6 — critical!');
-    focus(state.units.find((u) => u.name === 'Sable'), 'move');
-    ui.hover = { x: 6, y: 5 };
+    foes[3].poison = 2;   // hexer poisoned by Sable
+    foes[5].stunned = true; // raider shield-bashed by Bryn
+    foes[1].flash = 0.8;
+    log(state, 'Sable poisons Hexer — Venom Edge!');
+    log(state, 'Bryn hits Brute for 14 — critical!');
+    focus(state.units.find((u) => u.name === 'Bryn'), 'choose');
+    ui.hover = { x: 5, y: 3 };
+    burst(5, 3, '#ffd75e', 26, 150);
+    floater(5, 3, '-14 CRIT!', '#ffd75e', 27);
+    floater(3, 2, 'POISONED ☠', '#b6e36b', 17);
   } else if (name === 'forecast') {
     state = createBattle(1, makeRng('forecast'));
     state.round = 3;
-    place('Bryn', 5, 4, 21, 3); place('Sable', 3, 3, 14, 2); place('Wren', 4, 6, 20, 2);
-    place('Odo', 6, 5, 15, 3); place('Mira', 5, 6, 20, 2);
+    place('Bryn', 5, 3, 21, 3); place('Sable', 3, 3, 14, 2); place('Wren', 3, 6, 20, 2);
+    place('Odo', 5, 5, 15, 3); place('Mira', 4, 7, 20, 2);
     const foes = state.units.filter((u) => u.side === 'enemy');
-    const spots = [[5, 3, 12], [7, 3, 19], [6, 3, 26], [2, 3, 10], [9, 3, 22], [3, 1, 20], [8, 1, 13], [6, 2, 31]];
+    const spots = [[6, 2, 12], [7, 3, 19], [4, 3, 26], [2, 3, 10], [9, 3, 22], [3, 1, 20], [8, 1, 13]];
     foes.forEach((foe, i) => { foe.x = spots[i][0]; foe.y = spots[i][1]; foe.px = foe.x; foe.py = foe.y; foe.hp = spots[i][2]; });
-    log(state, 'Mira recovers 9 HP.');
+    log(state, 'Mira recovers 9 HP — Mend!');
     log(state, 'Bryn hits Brute for 5.');
     const odo = state.units.find((u) => u.name === 'Odo');
     focus(odo, 'attack');
-    ui.forecast = foes[2];
-    ui.inspect = foes[2];
+    ui.forecast = foes[2]; // Brute on the shrine steps: cover in the math
+    ui.inspect = odo;      // panel stays on the acting hero
     ui.hover = { x: foes[2].x, y: foes[2].y };
   } else if (name === 'ability') {
-    state = createBattle(2, makeRng('ability'));
-    state.round = 4;
-    place('Bryn', 5, 4, 18, 4); place('Sable', 7, 4, 12, 3); place('Wren', 4, 4, 16, 3);
-    place('Odo', 6, 5, 11, 4); place('Mira', 5, 5, 14, 3);
+    // Dawn ford: Arrow Volley over the bridge, statuses already in play.
+    state = createBattle(0, makeRng('ability'));
+    state.round = 3;
+    place('Bryn', 3, 3, 24, 2); place('Sable', 4, 6, 15, 2); place('Wren', 3, 4, 16, 3);
+    place('Odo', 2, 5, 18, 2); place('Mira', 3, 6, 17, 2);
     const foes = state.units.filter((u) => u.side === 'enemy');
-    const spots = [[5, 2, 31], [4, 3, 20], [7, 3, 24], [3, 2, 9], [8, 2, 15], [3, 5, 8], [8, 5, 17], [6, 3, 6]];
+    const spots = [[6, 3, 15], [6, 5, 22], [6, 4, 30], [7, 4, 19], [10, 6, 20], [9, 3, 9]];
     foes.forEach((foe, i) => { foe.x = spots[i][0]; foe.y = spots[i][1]; foe.px = foe.x; foe.py = foe.y; foe.hp = spots[i][2]; });
-    log(state, 'Vesskar hits Bryn for 9.');
-    log(state, 'Mira uses Mend!');
+    foes[5].poison = 1;
+    foes[0].stunned = true;
+    log(state, 'Bryn stuns Raider — Shield Bash!');
+    log(state, 'Wren hits Brute for 6 — critical!');
     const wren = state.units.find((u) => u.name === 'Wren');
     focus(wren, 'ability');
-    ui.hover = { x: 6, y: 3 };
-    ui.volleyTiles = ui.volleyTiles; // volley diamond stays lit
+    ui.hover = { x: 6, y: 4 }; // 3x3 blast covers four foes at the bridge
   } else if (name === 'victory') {
     state = createBattle(2, makeRng('victory'));
     state.round = 6;
     state.kills = 7;
     place('Bryn', 5, 3, 16, 5); place('Sable', 6, 4, 9, 4); place('Wren', 4, 5, 13, 4);
     place('Odo', 7, 5, 8, 5); place('Mira', 5, 5, 15, 4);
+    const xpShow = { Bryn: 65, Sable: 80, Wren: 45, Odo: 90, Mira: 55 };
+    for (const hero of state.units.filter((u) => u.side === 'player')) hero.xp = xpShow[hero.name];
     for (const foe of state.units.filter((u) => u.side === 'enemy')) { foe.alive = false; foe.hp = 0; }
     state.over = 'victory';
     log(state, 'Vesskar falls to Bryn.');
@@ -608,6 +655,7 @@ window.__ember = {
         hp: u.hp, maxHp: u.maxHp, alive: u.alive, level: u.level,
       })),
       log: [...state.log],
+      intent: ui.intent.map((p) => ({ from: p.from.name, to: p.to ? p.to.name : null, label: p.label })),
     };
   },
 };

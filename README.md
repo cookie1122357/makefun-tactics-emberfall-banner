@@ -9,6 +9,14 @@ An original, offline canvas tactics game built for the
 No libraries, no image or sound files — every pine, banner and arrow is
 drawn and synthesized in code.
 
+**A 3-chapter campaign (Ford → Shrine → Keep) where 5 named heroes carry
+XP and levels between battles. You fight on speed-ordered turns with full
+hit/crit/counter forecasts (math breakdown included), terrain that changes
+the numbers (cover, high ground, healing forts, river chokepoints), and an
+AI whose intent is drawn on the board — it visibly hunts your healer and
+finishes the wounded. Every pixel and sound is generated in code, zero
+assets.**
+
 **3-map campaign (dawn ford → dusk shrine → night keep) · 5 named heroes
 (knight / scout / archer / mage / cleric) with levels carried between
 battles · speed-ordered turn queue shown on screen · terrain that matters

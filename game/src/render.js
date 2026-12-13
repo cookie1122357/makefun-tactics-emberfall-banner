@@ -2,7 +2,10 @@
 // terrain, trees, river, keep), the units as little class-silhouette
 // figures, movement/range overlays, the turn-order strip, unit cards,
 // combat forecast, action buttons and the battle log. No image assets:
-// every pixel is drawn here.
+// every pixel is drawn here. Systems on screen: speed-ordered turn queue,
+// enemy-intent arrows (the AI's actual plan, previewed), terrain badges
+// (cover / high ground / healing), forecast math breakdown, status pips,
+// floating damage, and the campaign path with carried XP on victory.
 
 import { COLS, ROWS, CLASSES, TERRAIN } from './data.js';
 import { terrainAt, current, alive, forecast, key } from './engine.js';
@@ -136,8 +139,15 @@ function drawTile(ctx, state, x, y, t) {
       ctx.arc(px + 10 + speckle(x, y, i + 70) * (TILE - 20), py + 10 + speckle(x, y, i + 80) * (TILE - 20), 2.2, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.fillStyle = 'rgba(255,255,255,0.07)';
-    for (let i = 0; i < 7; i++) {
+    ctx.fillStyle = 'rgba(0,0,0,0.10)';
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.ellipse(px + 12 + speckle(x, y, i + 90) * (TILE - 24),
+        py + 12 + speckle(x, y, i + 95) * (TILE - 24), 9 + speckle(x, y, i + 99) * 8, 5, 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.13)';
+    for (let i = 0; i < 14; i++) {
       const gx = px + 6 + speckle(x, y, i + 3) * (TILE - 12);
       const gy = py + 8 + speckle(x, y, i + 11) * (TILE - 14);
       ctx.fillRect(gx, gy, 2, 5 + speckle(x, y, i + 20) * 5);
@@ -229,6 +239,27 @@ function drawTile(ctx, state, x, y, t) {
     ctx.fill();
   }
 
+  // Terrain badge (top-right): shield = cover, chevron = high ground,
+  // cross = healing ground, so terrain math reads at a glance.
+  if (kind === 'F' || kind === 'H' || kind === 'T' || kind === 'S') {
+    const bx = px + TILE - 11, by = py + 11;
+    ctx.fillStyle = 'rgba(12,14,30,0.55)';
+    ctx.beginPath(); ctx.arc(bx, by, 7.5, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(232,182,76,0.85)'; ctx.lineWidth = 1.4; ctx.stroke();
+    ctx.fillStyle = '#ffd75e'; ctx.strokeStyle = '#ffd75e';
+    if (kind === 'F') { // shield
+      ctx.beginPath();
+      ctx.moveTo(bx - 4, by - 5); ctx.lineTo(bx + 4, by - 5); ctx.lineTo(bx + 4, by + 1);
+      ctx.quadraticCurveTo(bx + 4, by + 5, bx, by + 6.5);
+      ctx.quadraticCurveTo(bx - 4, by + 5, bx - 4, by + 1);
+      ctx.closePath(); ctx.fill();
+    } else if (kind === 'H') { // up chevron
+      ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(bx - 4.5, by + 2.5); ctx.lineTo(bx, by - 3.5); ctx.lineTo(bx + 4.5, by + 2.5); ctx.stroke();
+    } else { // healing cross
+      ctx.fillRect(bx - 1.8, by - 5, 3.6, 10); ctx.fillRect(bx - 5, by - 1.8, 10, 3.6);
+    }
+  }
   ctx.strokeStyle = 'rgba(15,18,36,0.35)';
   ctx.lineWidth = 1;
   ctx.strokeRect(px + 0.5, py + 0.5, TILE - 1, TILE - 1);
@@ -490,24 +521,84 @@ function drawUnits(ctx, state, ui, t) {
     const dim = unit.acted && unit !== current(state);
     ctx.save();
     if (dim) ctx.globalAlpha = 0.55;
-    drawUnitFigure(ctx, unit, cx, cy, unit.boss ? 1.3 : 1.14, t);
+    if (unit.boss) { // boss aura so the warlord reads as the objective
+      const pulse = 30 + Math.sin(t * 4) * 3;
+      ctx.strokeStyle = 'rgba(255,215,94,0.85)'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.ellipse(cx, cy + 26, pulse, 11, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,180,60,0.14)';
+      ctx.beginPath(); ctx.arc(cx, cy - 6, 34, 0, Math.PI * 2); ctx.fill();
+    }
+    drawUnitFigure(ctx, unit, cx, cy, unit.boss ? 1.48 : 1.24, t);
     ctx.restore();
-    // HP bar + status pips.
-    const w = 46;
-    const hx = cx - w / 2;
-    const hy = BY + unit.py * TILE + TILE - 11;
-    ctx.fillStyle = 'rgba(10,12,26,0.8)';
-    rr(ctx, hx - 1, hy - 1, w + 2, 8, 3);
+    // Class disc: one letter per class, team-coloured rim.
+    const glyph = { knight: 'K', scout: 'S', archer: 'A', mage: 'M', cleric: '+',
+      brute: 'B', raider: 'R', hexer: 'H', warlord: '★' }[unit.cls] || '?';
+    ctx.fillStyle = 'rgba(12,14,30,0.88)';
+    ctx.beginPath(); ctx.arc(cx - 26, cy + 6, 10, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = unit.side === 'player' ? TEAL : CRIMSON; ctx.lineWidth = 2; ctx.stroke();
+    text(ctx, glyph, cx - 26, cy + 6.5, 11, '#fff', 'center', 900);
+    // HP bar + status badges.
+    const w = 52;
+    const hx = cx - w / 2 + 4;
+    const hy = BY + unit.py * TILE + TILE - 12;
+    ctx.fillStyle = 'rgba(10,12,26,0.85)';
+    rr(ctx, hx - 1.5, hy - 1.5, w + 3, 11, 4);
     ctx.fill();
     const frac = Math.max(0, unit.hp / unit.maxHp);
     ctx.fillStyle = frac > 0.5 ? '#5fd68a' : frac > 0.25 ? '#e8b64c' : '#e05252';
-    if (frac > 0) { rr(ctx, hx, hy, w * frac, 6, 3); ctx.fill(); }
-    text(ctx, unit.hp + '', cx, hy + 3, 9, '#fff', 'center', 800);
-    let pipX = hx;
-    if (unit.poison > 0) { text(ctx, '☠', pipX + 4, hy - 9, 12, '#b6e36b', 'center'); pipX += 14; }
-    if (unit.stunned) { text(ctx, '✦', pipX + 4, hy - 9, 12, '#ffd75e', 'center'); pipX += 14; }
+    if (frac > 0) { rr(ctx, hx, hy, w * frac, 8, 4); ctx.fill(); }
+    text(ctx, unit.hp + '', hx + w / 2, hy + 4.5, 10, '#fff', 'center', 900);
+    let pipX = cx + 16;
+    const badge = (sym, color) => {
+      ctx.fillStyle = 'rgba(12,14,30,0.9)';
+      ctx.beginPath(); ctx.arc(pipX, cy - 30, 10, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = color; ctx.lineWidth = 1.8; ctx.stroke();
+      text(ctx, sym, pipX, cy - 29.5, 12, color, 'center', 900);
+      pipX += 21;
+    };
+    if (unit.poison > 0) badge('☠', '#b6e36b');
+    if (unit.stunned) badge('✦', '#ffd75e');
     if (unit.cd === 0 && unit.side === 'player' && !unit.acted) {
-      text(ctx, '◆', cx + w / 2 - 2, hy - 9, 10, GOLD, 'center');
+      text(ctx, '◆', cx + 26, cy - 30, 12, GOLD, 'center', 900);
+    }
+  }
+}
+
+// Enemy intent: dashed arrows from each foe to the target its AI plan
+// actually chose (main.js computes ui.intent from planEnemy), with a
+// label on the three most dangerous plans. The AI, made visible.
+function drawIntent(ctx, state, ui) {
+  const cur = current(state);
+  if (!ui.intent || !cur || cur.side !== 'player' || state.over || ui.mode === 'ability') return;
+  for (const plan of ui.intent) {
+    if (!plan.from.alive || !plan.to || !plan.to.alive) continue;
+    const a = tileCenter(plan.from.x, plan.from.y);
+    const b = tileCenter(plan.to.x, plan.to.y);
+    const mx = (a.cx + b.cx) / 2, my = Math.min(a.cy, b.cy) - 34;
+    ctx.strokeStyle = 'rgba(255,90,80,0.75)';
+    ctx.lineWidth = 2.6;
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    ctx.moveTo(a.cx, a.cy - 26);
+    ctx.quadraticCurveTo(mx, my, b.cx, b.cy - 30);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const ang = Math.atan2((b.cy - 30) - my, b.cx - mx);
+    ctx.fillStyle = 'rgba(255,90,80,0.95)';
+    ctx.beginPath();
+    ctx.moveTo(b.cx, b.cy - 30);
+    ctx.lineTo(b.cx - 11 * Math.cos(ang - 0.42), b.cy - 30 - 11 * Math.sin(ang - 0.42));
+    ctx.lineTo(b.cx - 11 * Math.cos(ang + 0.42), b.cy - 30 - 11 * Math.sin(ang + 0.42));
+    ctx.closePath(); ctx.fill();
+    if (plan.label) {
+      ctx.font = '800 11.5px "Segoe UI", system-ui, sans-serif';
+      const tw = ctx.measureText(plan.label).width + 16;
+      const lx = Math.max(BX + 4, Math.min(BX + COLS * TILE - tw - 4, mx - tw / 2));
+      const ly = Math.max(BY + 4, my - 26);
+      rr(ctx, lx, ly, tw, 20, 10);
+      ctx.fillStyle = 'rgba(60,14,20,0.92)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(255,120,110,0.9)'; ctx.lineWidth = 1.4; ctx.stroke();
+      text(ctx, plan.label, lx + tw / 2, ly + 10.5, 11.5, '#ffd9d2', 'center', 800);
     }
   }
 }
@@ -556,7 +647,7 @@ function drawSidePanel(ctx, state, ui, t) {
   const x = 864;
   panel(ctx, x, BY, 392, ROWS * TILE, 14);
   const cur = current(state);
-  const shown = ui.inspect || cur;
+  const shown = (ui.forecast && cur) ? cur : (ui.inspect || cur);
   if (!shown) return;
   const cls = CLASSES[shown.cls];
   const team = shown.side === 'player' ? TEAL : CRIMSON;
@@ -610,7 +701,7 @@ function drawSidePanel(ctx, state, ui, t) {
   ctx.lineWidth = 1.5;
   ctx.stroke();
   text(ctx, '◆ ' + cls.ability.name + (shown.cd > 0 ? '  (cooldown ' + shown.cd + ')' : ''), x + 30, ay + 17, 15, GOLD, 'left', 800);
-  wrapText(ctx, cls.ability.desc, x + 30, ay + 38, 332, 12.5, '#cfd7ee');
+  wrapText(ctx, cls.ability.desc, x + 30, ay + 38, 332, 13.5, '#cfd7ee');
   // Terrain under the shown unit / cursor.
   const ground = terrainAt(state, shown.x, shown.y);
   text(ctx, 'Ground: ' + ground.name + ' · DEF +' + ground.def + ' · avoid +' + ground.avo + '%' +
@@ -630,12 +721,18 @@ function drawSidePanel(ctx, state, ui, t) {
     text(ctx, cur.name + '  →  ' + ui.forecast.name, x + 30, fy - 6, 16, INK, 'left', 800);
     text(ctx, 'Damage ' + f.damage + ' · Hit ' + f.hit + '% · Crit ' + f.crit + '%',
       x + 30, fy + 16, 14, '#ffd9a0', 'left', 700);
+    const defGround = terrainAt(state, ui.forecast.x, ui.forecast.y);
+    const spdEdge = (cur.spd - ui.forecast.spd) * 2;
+    text(ctx, 'Hit: base 92 ' + (spdEdge >= 0 ? '+' : '−') + ' SPD ' + Math.abs(spdEdge) +
+      (defGround.avo ? ' − ' + defGround.name + ' ' + defGround.avo : '') +
+      ' · DMG vs DEF ' + ui.forecast.def + (defGround.def ? '+' + defGround.def : ''),
+      x + 30, fy + 34, 11.5, '#aeb9d8', 'left', 600);
     text(ctx, ui.forecast.hp - f.damage <= 0 ? 'A killing blow!' :
       'Counter ≈ ' + Math.round(back.damage * 0.75) + ' if it survives',
-      x + 30, fy + 36, 12.5, '#cfd7ee', 'left', 600);
+      x + 228, fy - 6, 12, '#ffb3a0', 'left', 700);
   } else {
     text(ctx, ui.prompt || '', x + 20, fy + 8, 15, '#ffe9b0', 'left', 700);
-    wrapText(ctx, ui.promptSub || '', x + 20, fy + 32, 352, 12.5, '#b9c2dd');
+    wrapText(ctx, ui.promptSub || '', x + 20, fy + 32, 352, 13.5, '#cfd7ee');
   }
 
   // Action buttons.
@@ -657,8 +754,12 @@ function drawSidePanel(ctx, state, ui, t) {
   text(ctx, 'BATTLE LOG', x + 20, ly, 11, GOLD, 'left', 800);
   const lines = state.log.slice(-6).map((l) => l.length > 54 ? l.slice(0, 53) + '…' : l);
   lines.forEach((line, i) => {
-    text(ctx, line, x + 20, ly + 19 + i * 16, 12,
-      i === lines.length - 1 ? INK : '#93a0c2', 'left', i === lines.length - 1 ? 650 : 500);
+    const hot = /critical|LEVEL|falls/.test(line) ? '#ffd75e'
+      : /recovers|Mend|heal/.test(line) ? '#7fe6a8'
+      : /hits|Poison|counters/.test(line) ? '#ffab9a' : null;
+    text(ctx, line, x + 20, ly + 19 + i * 16.5, 12.5,
+      hot || (i === lines.length - 1 ? INK : '#93a0c2'), 'left',
+      i === lines.length - 1 || hot ? 700 : 500);
   });
 }
 
@@ -747,29 +848,50 @@ function drawOver(ctx, state, ui) {
   ctx.fillRect(0, 0, W, H);
   const victory = state.over === 'victory';
   const lastMap = state.mapIndex >= 2;
-  panel(ctx, 340, 210, 600, 360, 20);
+  panel(ctx, 320, 182, 640, 418, 20);
   text(ctx, victory ? (lastMap ? '★ THE KEEP IS YOURS ★' : '★ VICTORY ★') : 'THE BANNER FALLS',
-    640, 272, 38, victory ? GOLD : CRIMSON, 'center', 900);
+    640, 240, 38, victory ? GOLD : CRIMSON, 'center', 900);
   text(ctx, victory ? state.map.name + ' is won in ' + state.round + ' rounds.'
     : 'The company is scattered at ' + state.map.name + '.',
-    640, 316, 17, INK, 'center', 600);
+    640, 280, 17, INK, 'center', 600);
+  // Campaign path: chapters lit as they fall, XP carried between them.
+  const chapters = ['I · Ford', 'II · Shrine', 'III · Keep'];
+  ctx.strokeStyle = 'rgba(232,182,76,0.5)'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(460, 322); ctx.lineTo(820, 322); ctx.stroke();
+  chapters.forEach((name, i) => {
+    const cx = 460 + i * 180;
+    const done = victory ? i <= state.mapIndex : i < state.mapIndex;
+    ctx.fillStyle = done ? GOLD : 'rgba(255,255,255,0.15)';
+    ctx.beginPath(); ctx.arc(cx, 322, 13, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = done ? '#ffe9b0' : 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2; ctx.stroke();
+    if (done) text(ctx, '✓', cx, 322.5, 14, '#2a1f08', 'center', 900);
+    text(ctx, name, cx, 346, 13, done ? '#ffe9b0' : '#8d97b8', 'center', 700);
+  });
   const heroes = state.units.filter((u) => u.side === 'player');
   heroes.forEach((hero, i) => {
     const hx = 430 + i * 105;
-    drawUnitFigure(ctx, { ...hero, flash: 0 }, hx, 392, 1.05, ui.t);
-    text(ctx, hero.name, hx, 436, 14, hero.alive ? INK : '#6d7694', 'center', 700);
-    text(ctx, hero.alive ? 'Lv ' + hero.level + ' · HP ' + hero.hp : 'fallen', hx, 456, 11.5, '#b9c2dd', 'center', 600);
+    drawUnitFigure(ctx, { ...hero, flash: 0 }, hx, 408, 1.05, ui.t);
+    text(ctx, hero.name, hx, 450, 14, hero.alive ? INK : '#6d7694', 'center', 700);
+    text(ctx, hero.alive ? 'Lv ' + hero.level + ' · HP ' + hero.hp : 'fallen', hx, 469, 11.5, '#b9c2dd', 'center', 600);
+    if (hero.alive) { // XP carried into the next chapter
+      ctx.fillStyle = 'rgba(255,255,255,0.14)';
+      rr(ctx, hx - 38, 480, 76, 8, 4); ctx.fill();
+      ctx.fillStyle = '#9b7ede';
+      if (hero.xp > 0) { rr(ctx, hx - 38, 480, 76 * hero.xp / 100, 8, 4); ctx.fill(); }
+      text(ctx, 'XP ' + hero.xp, hx, 498, 10.5, '#c4b2ee', 'center', 700);
+    }
   });
-  text(ctx, 'Foes routed ' + state.kills + ' · Heroes fallen ' + state.losses,
-    640, 492, 15, '#cfd7ee', 'center', 650);
-  rr(ctx, 490, 512, 300, 46, 12);
+  text(ctx, 'Foes routed ' + state.kills + ' · Heroes fallen ' + state.losses +
+    (victory && !lastMap ? ' · levels & XP carry on' : ''),
+    640, 522, 15, '#cfd7ee', 'center', 650);
+  rr(ctx, 490, 538, 300, 46, 12);
   ctx.fillStyle = 'rgba(232,182,76,0.35)';
   ctx.fill();
   ctx.strokeStyle = GOLD;
   ctx.lineWidth = 2;
   ctx.stroke();
   text(ctx, victory && !lastMap ? 'March on — next battle ▸' : 'Play again (Enter)',
-    640, 535, 17, INK, 'center', 800);
+    640, 561, 17, INK, 'center', 800);
 }
 
 export function draw(ctx, state, ui) {
@@ -791,6 +913,7 @@ export function draw(ctx, state, ui) {
   for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) drawTile(ctx, state, x, y, t);
   drawOverlays(ctx, state, ui, t);
   drawUnits(ctx, state, ui, t);
+  drawIntent(ctx, state, ui);
   drawFx(ctx, ui, t);
   drawSidePanel(ctx, state, ui, t);
   text(ctx, 'Click teal tile to move · red foe to attack · Q ability · Space wait · H help',
