@@ -1,0 +1,622 @@
+// Emberfall Banner — game orchestration: input (mouse + keyboard), the
+// activation loop, animation of moves/strikes/abilities, enemy turns,
+// campaign progression across the three maps, and screenshot presets
+// (?shot=) that stage real mid-battle states for the dossier renders.
+
+import { COLS, ROWS, CLASSES, MAPS } from './data.js';
+import {
+  makeRng, createBattle, current, reachable, targetsFrom, attack, useAbility,
+  beginActivation, advance, planEnemy, unitAt, alive, key, log, dist,
+} from './engine.js';
+import { draw, BX, BY, TILE, BUTTONS, tileCenter } from './render.js';
+import { sfx, setMuted, isMuted } from './audio.js';
+
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d');
+const params = new URLSearchParams(location.search);
+const rng = makeRng(params.get('seed') || undefined);
+
+let state = createBattle(0, rng);
+const ui = {
+  t: 0, mode: 'move', reach: null, targets: null, volleyTiles: null,
+  hover: null, cursor: null, inspect: null, forecast: null,
+  prompt: '', promptSub: '', buttons: {}, particles: [], floaters: [],
+  projectiles: [], banner: null, bannerT: 0, shake: 0, help: false,
+  muted: false, busy: false,
+};
+let movedFrom = null;
+let generation = 0; // invalidates pending async turns after a restart
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const isPlayerTurn = () => {
+  const cur = current(state);
+  return cur && cur.side === 'player' && !state.over && !ui.busy;
+};
+
+function showBanner(title, sub) {
+  ui.banner = { title, sub };
+  ui.bannerT = 0;
+}
+
+function burst(x, y, color, count = 16, speed = 130) {
+  const { cx, cy } = tileCenter(x, y);
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const v = speed * (0.3 + Math.random() * 0.9);
+    ui.particles.push({
+      x: cx, y: cy - 8, vx: Math.cos(angle) * v, vy: Math.sin(angle) * v - 50,
+      r: 2 + Math.random() * 3.4, life: 0.9, color,
+    });
+  }
+}
+function floater(x, y, textValue, color, size = 21) {
+  const { cx, cy } = tileCenter(x, y);
+  ui.floaters.push({ x: cx, y: cy - 42, text: textValue, color, size, life: 1.25 });
+}
+
+// Animate the events the engine produced: projectiles for ranged strikes,
+// bursts and floating numbers for damage, chimes for heals and levels.
+async function playEvents(events) {
+  for (const event of events) {
+    const unit = event.unit;
+    if (event.type === 'hit' || event.type === 'crit' || event.type === 'miss') {
+      const from = event.from;
+      if (from && dist(from, unit) > 1) {
+        await projectile(from, unit, from.cls === 'mage' || from.cls === 'hexer' ? '#ffab3c' : '#ffe9b0');
+        sfx(from.cls === 'mage' || from.cls === 'hexer' ? 'fire' : 'arrow');
+      } else sfx('swing');
+      if (event.type === 'miss') {
+        floater(unit.x, unit.y, 'MISS', '#b9c2dd', 17);
+        sfx('miss');
+      } else {
+        floater(unit.x, unit.y, '-' + event.amount + (event.type === 'crit' ? ' CRIT!' : ''),
+          event.type === 'crit' ? '#ffd75e' : '#ff9a8a', event.type === 'crit' ? 25 : 21);
+        burst(unit.x, unit.y, event.type === 'crit' ? '#ffd75e' : '#e05252', event.type === 'crit' ? 26 : 15);
+        ui.shake = event.type === 'crit' ? 7 : 3.5;
+        sfx(event.type === 'crit' ? 'crit' : 'hit');
+      }
+      await sleep(300);
+    } else if (event.type === 'death') {
+      burst(unit.x, unit.y, unit.side === 'player' ? '#3ec6b8' : '#e05252', 34, 170);
+      floater(unit.x, unit.y, 'FALLEN', '#f5ecd7', 19);
+      ui.shake = 6;
+      sfx('death');
+      await sleep(420);
+    } else if (event.type === 'heal') {
+      burst(unit.x, unit.y, '#7fe6a8', 18, 80);
+      floater(unit.x, unit.y, '+' + event.amount + ' HP', '#7fe6a8', 19);
+      sfx('heal');
+      await sleep(320);
+    } else if (event.type === 'poison' || event.type === 'poisonTick') {
+      burst(unit.x, unit.y, '#b6e36b', 14, 90);
+      floater(unit.x, unit.y, event.type === 'poison' ? 'POISONED' : '-' + event.amount + ' ☠', '#b6e36b', 17);
+      sfx('poison');
+      await sleep(300);
+    } else if (event.type === 'stun' || event.type === 'stunnedSkip') {
+      floater(unit.x, unit.y, 'STUNNED ✦', '#ffd75e', 18);
+      sfx('stun');
+      await sleep(300);
+    } else if (event.type === 'levelup') {
+      burst(unit.x, unit.y, '#ffd75e', 36, 150);
+      floater(unit.x, unit.y, 'LEVEL ' + unit.level + '!', '#ffd75e', 24);
+      sfx('levelup');
+      await sleep(480);
+    } else if (event.type === 'ability') {
+      floater(unit.x, unit.y, event.name + '!', '#ffe9b0', 20);
+      burst(unit.x, unit.y, '#e8b64c', 20, 110);
+      await sleep(300);
+    } else if (event.type === 'volley') {
+      for (let i = 0; i < 14; i++) {
+        const tx = event.x + (Math.random() * 2 - 1);
+        const ty = event.y + (Math.random() * 2 - 1);
+        const { cx, cy } = tileCenter(tx, ty);
+        ui.projectiles.push({ x: cx - 90, y: cy - 150, vx: 340, vy: 560, life: 0.27, color: '#ffe9b0' });
+      }
+      sfx('arrow');
+      await sleep(340);
+    }
+  }
+}
+
+function projectile(from, to, color) {
+  const a = tileCenter(from.x, from.y);
+  const b = tileCenter(to.x, to.y);
+  const dur = 0.26;
+  ui.projectiles.push({
+    x: a.cx, y: a.cy - 22, vx: (b.cx - a.cx) / dur, vy: (b.cy - 14 - (a.cy - 22)) / dur,
+    life: dur, color,
+  });
+  return sleep(dur * 1000);
+}
+
+// Tween a unit along its path tile by tile (px/py are render positions).
+async function animateMove(unit, path) {
+  if (!path || path.length < 2) return;
+  sfx('move');
+  for (let i = 1; i < path.length; i++) {
+    const from = { x: unit.px, y: unit.py };
+    const to = path[i];
+    const steps = 7;
+    for (let s = 1; s <= steps; s++) {
+      unit.px = from.x + (to.x - from.x) * (s / steps);
+      unit.py = from.y + (to.y - from.y) * (s / steps) - Math.sin((s / steps) * Math.PI) * 0.08;
+      await sleep(16);
+    }
+    unit.px = to.x;
+    unit.py = to.y;
+  }
+}
+
+function refreshPrompt() {
+  const cur = current(state);
+  ui.buttons = { attack: false, ability: false, wait: false, undo: false };
+  ui.forecast = null;
+  if (state.over) {
+    ui.prompt = state.over === 'victory' ? 'Victory!' : 'Defeat';
+    ui.promptSub = 'Press Enter to continue.';
+    return;
+  }
+  if (!cur) return;
+  if (cur.side === 'enemy') {
+    ui.prompt = cur.name + ' is moving…';
+    ui.promptSub = 'The enemy acts in speed order, just like your banner.';
+    return;
+  }
+  const ability = CLASSES[cur.cls].ability;
+  if (ui.mode === 'move') {
+    ui.prompt = cur.name + '\'s activation — move';
+    ui.promptSub = 'Click a teal tile (MOVE ' + cur.move + '), or click ' + cur.name + ' to stay. ' +
+      ability.name + (cur.cd === 0 ? ' is ready ◆.' : ' cools down in ' + cur.cd + '.');
+    ui.buttons.wait = true;
+    ui.buttons.ability = cur.cd === 0;
+    ui.buttons.attack = targetsFrom(state, cur, cur.x, cur.y).length > 0;
+  } else if (ui.mode === 'choose' || ui.mode === 'attack') {
+    const targets = targetsFrom(state, cur, cur.x, cur.y);
+    ui.prompt = targets.length ? 'Choose a target' : 'No foe in range';
+    ui.promptSub = targets.length
+      ? 'Click a red foe to strike. Hover for the forecast — survivors counterattack.'
+      : 'Use ' + ability.name + ', undo the move, or wait.';
+    ui.buttons.attack = targets.length > 0;
+    ui.buttons.ability = cur.cd === 0;
+    ui.buttons.wait = true;
+    ui.buttons.undo = !!movedFrom;
+  } else if (ui.mode === 'ability') {
+    ui.prompt = ability.name + ' — pick a target';
+    ui.promptSub = ability.desc + ' Esc cancels.';
+    ui.buttons.wait = true;
+    ui.buttons.undo = !!movedFrom;
+  }
+}
+
+function setMode(mode) {
+  const cur = current(state);
+  ui.mode = mode;
+  ui.targets = null;
+  ui.volleyTiles = null;
+  if (!cur) return;
+  if (mode === 'move') ui.reach = reachable(state, cur);
+  else ui.reach = null;
+  if (mode === 'choose' || mode === 'attack') ui.targets = targetsFrom(state, cur, cur.x, cur.y);
+  if (mode === 'ability') {
+    const kind = CLASSES[cur.cls].ability.kind;
+    if (kind === 'stun' || kind === 'poison') {
+      ui.targets = alive(state, 'enemy').filter((u) => dist(u, cur) === 1);
+    } else if (kind === 'nova') {
+      ui.targets = targetsFrom(state, cur, cur.x, cur.y);
+    } else if (kind === 'heal') {
+      ui.targets = alive(state, 'player').filter((u) => dist(u, cur) <= 3);
+    } else if (kind === 'volley') {
+      ui.volleyTiles = [];
+      for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+        const d = Math.abs(x - cur.x) + Math.abs(y - cur.y);
+        if (d >= 2 && d <= 3) ui.volleyTiles.push({ x, y });
+      }
+    }
+  }
+  refreshPrompt();
+}
+
+async function finishActivation(gen) {
+  movedFrom = null;
+  ui.targets = null;
+  ui.volleyTiles = null;
+  ui.reach = null;
+  if (state.over) { onBattleOver(); refreshPrompt(); return; }
+  advance(state);
+  await beginTurn(gen);
+}
+
+function onBattleOver() {
+  sfx(state.over === 'victory' ? 'victory' : 'defeat');
+  log(state, state.over === 'victory' ? 'The field is yours.' : 'The banner falls.');
+}
+
+async function beginTurn(gen) {
+  if (gen !== generation || state.over) { refreshPrompt(); return; }
+  const cur = current(state);
+  if (!cur) { refreshPrompt(); return; }
+  ui.inspect = cur;
+  ui.cursor = { x: cur.x, y: cur.y };
+  const { events, skip } = beginActivation(state, cur);
+  if (events.length) {
+    ui.busy = true;
+    await playEvents(events);
+    ui.busy = false;
+    if (gen !== generation) return;
+  }
+  if (state.over) { onBattleOver(); refreshPrompt(); return; }
+  if (skip || !cur.alive) {
+    advance(state);
+    await beginTurn(gen);
+    return;
+  }
+  if (cur.side === 'player') {
+    movedFrom = null;
+    setMode('move');
+    sfx('turn');
+  } else {
+    refreshPrompt();
+    await enemyTurn(cur, gen);
+  }
+}
+
+async function enemyTurn(unit, gen) {
+  ui.busy = true;
+  await sleep(420);
+  if (gen !== generation) { ui.busy = false; return; }
+  const plan = planEnemy(state, unit);
+  if (plan && plan.tile && (plan.tile.x !== unit.x || plan.tile.y !== unit.y)) {
+    await animateMove(unit, plan.tile.path);
+    unit.x = plan.tile.x;
+    unit.y = plan.tile.y;
+    unit.px = unit.x;
+    unit.py = unit.y;
+  }
+  await sleep(180);
+  if (gen !== generation) { ui.busy = false; return; }
+  if (plan && plan.action.kind === 'attack' && plan.action.target.alive) {
+    await playEvents(attack(state, unit, plan.action.target));
+  } else if (plan && plan.action.kind === 'ability' && plan.action.target.alive) {
+    await playEvents(useAbility(state, unit, plan.action.target));
+  } else {
+    log(state, unit.name + ' holds position.');
+  }
+  ui.busy = false;
+  await finishActivation(gen);
+}
+
+async function playerMoveTo(tile) {
+  const cur = current(state);
+  const info = ui.reach && ui.reach.get(key(tile.x, tile.y));
+  if (!info) { sfx('denied'); return; }
+  ui.busy = true;
+  movedFrom = { x: cur.x, y: cur.y };
+  await animateMove(cur, info.path);
+  cur.x = tile.x;
+  cur.y = tile.y;
+  cur.px = cur.x;
+  cur.py = cur.y;
+  ui.busy = false;
+  setMode('choose');
+}
+
+async function playerAttack(target) {
+  const cur = current(state);
+  ui.busy = true;
+  ui.targets = null;
+  await playEvents(attack(state, cur, target));
+  ui.busy = false;
+  await finishActivation(generation);
+}
+
+async function playerAbility(target) {
+  const cur = current(state);
+  ui.busy = true;
+  ui.targets = null;
+  ui.volleyTiles = null;
+  await playEvents(useAbility(state, cur, target));
+  ui.busy = false;
+  await finishActivation(generation);
+}
+
+async function undoMove() {
+  const cur = current(state);
+  if (!movedFrom || ui.busy) return;
+  ui.busy = true;
+  const back = reachable(state, { ...cur, move: 99 }).get(key(movedFrom.x, movedFrom.y));
+  await animateMove(cur, back ? back.path : [ { x: cur.x, y: cur.y }, movedFrom ]);
+  cur.x = movedFrom.x;
+  cur.y = movedFrom.y;
+  cur.px = cur.x;
+  cur.py = cur.y;
+  movedFrom = null;
+  ui.busy = false;
+  setMode('move');
+}
+
+function pressButton(id) {
+  if (!isPlayerTurn()) return;
+  const cur = current(state);
+  if (id === 'wait' && ui.buttons.wait) {
+    log(state, cur.name + ' waits.');
+    finishActivation(generation);
+  } else if (id === 'undo' && ui.buttons.undo) {
+    undoMove();
+  } else if (id === 'attack' && ui.buttons.attack) {
+    if (ui.mode === 'move') { movedFrom = null; }
+    setMode('attack');
+    sfx('select');
+  } else if (id === 'ability' && ui.buttons.ability) {
+    if (cur.cd > 0) { sfx('denied'); return; }
+    setMode('ability');
+    const empty = (!ui.targets || ui.targets.length === 0) && !ui.volleyTiles;
+    if (empty) {
+      ui.prompt = 'No valid target for ' + CLASSES[cur.cls].ability.name;
+      ui.promptSub = 'Move into range first, or choose another action.';
+      sfx('denied');
+    } else sfx('select');
+  }
+}
+
+function clickTile(tile) {
+  if (ui.help) { ui.help = false; return; }
+  if (state.over) { nextBattle(); return; }
+  const occupant = unitAt(state, tile.x, tile.y);
+  if (occupant) ui.inspect = occupant;
+  if (!isPlayerTurn()) return;
+  const cur = current(state);
+  ui.cursor = tile;
+
+  if (ui.mode === 'move') {
+    if (tile.x === cur.x && tile.y === cur.y) { movedFrom = null; setMode('choose'); sfx('select'); return; }
+    if (ui.reach && ui.reach.has(key(tile.x, tile.y))) { playerMoveTo(tile); return; }
+    if (occupant && occupant.side === 'enemy' && targetsFrom(state, cur, cur.x, cur.y).includes(occupant)) {
+      playerAttack(occupant);
+      return;
+    }
+    sfx('denied');
+    return;
+  }
+  if (ui.mode === 'choose' || ui.mode === 'attack') {
+    if (occupant && ui.targets && ui.targets.includes(occupant)) { playerAttack(occupant); return; }
+    sfx('denied');
+    return;
+  }
+  if (ui.mode === 'ability') {
+    const kind = CLASSES[cur.cls].ability.kind;
+    if (kind === 'volley') {
+      const legal = ui.volleyTiles && ui.volleyTiles.some((t) => t.x === tile.x && t.y === tile.y);
+      if (legal) { playerAbility(tile); return; }
+    } else if (occupant && ui.targets && ui.targets.includes(occupant)) {
+      playerAbility(occupant);
+      return;
+    }
+    sfx('denied');
+  }
+}
+
+function nextBattle() {
+  generation += 1;
+  ui.busy = false;
+  if (state.over === 'victory' && state.mapIndex < MAPS.length - 1) {
+    const carry = state.units.filter((u) => u.side === 'player');
+    state = createBattle(state.mapIndex + 1, rng, carry);
+    showBanner(state.map.name, state.map.objective);
+  } else {
+    state = createBattle(0, rng);
+    showBanner(state.map.name, state.map.objective);
+  }
+  ui.inspect = current(state);
+  beginTurn(generation);
+}
+
+function restartMap() {
+  generation += 1;
+  ui.busy = false;
+  const carry = state.units.filter((u) => u.side === 'player')
+    .map((u) => ({ ...u, hp: u.maxHp }));
+  state = createBattle(state.mapIndex, rng, state.mapIndex > 0 ? carry : null);
+  showBanner(state.map.name, state.map.objective);
+  beginTurn(generation);
+}
+
+// --- Input -----------------------------------------------------------------
+function canvasPos(event) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: (event.clientX - rect.left) * (canvas.width / rect.width),
+    y: (event.clientY - rect.top) * (canvas.height / rect.height),
+  };
+}
+function tileAt(pos) {
+  const x = Math.floor((pos.x - BX) / TILE);
+  const y = Math.floor((pos.y - BY) / TILE);
+  return x >= 0 && y >= 0 && x < COLS && y < ROWS ? { x, y } : null;
+}
+
+canvas.addEventListener('mousemove', (event) => {
+  const tile = tileAt(canvasPos(event));
+  ui.hover = tile;
+  if (tile) {
+    const occupant = unitAt(state, tile.x, tile.y);
+    if (occupant) ui.inspect = occupant;
+    const cur = current(state);
+    ui.forecast = null;
+    if (cur && cur.side === 'player' && occupant && occupant.side === 'enemy' &&
+        (ui.mode === 'choose' || ui.mode === 'attack' || ui.mode === 'move') &&
+        targetsFrom(state, cur, cur.x, cur.y).includes(occupant)) {
+      ui.forecast = occupant;
+    }
+  }
+});
+canvas.addEventListener('click', (event) => {
+  const pos = canvasPos(event);
+  for (const button of BUTTONS) {
+    if (pos.x >= button.x && pos.x <= button.x + button.w &&
+        pos.y >= button.y && pos.y <= button.y + button.h) {
+      pressButton(button.id);
+      return;
+    }
+  }
+  const tile = tileAt(pos);
+  if (tile) clickTile(tile);
+  else if (ui.help) ui.help = false;
+});
+
+window.addEventListener('keydown', (event) => {
+  const k = event.key.toLowerCase();
+  if (k === 'h') { ui.help = !ui.help; return; }
+  if (k === 'm') { ui.muted = !ui.muted; setMuted(ui.muted); return; }
+  if (k === 'r') { restartMap(); return; }
+  if (state.over && (k === 'enter' || k === ' ')) { nextBattle(); return; }
+  if (!isPlayerTurn()) return;
+  const cur = current(state);
+  if (!ui.cursor) ui.cursor = { x: cur.x, y: cur.y };
+  if (k === 'arrowleft') ui.cursor.x = Math.max(0, ui.cursor.x - 1);
+  else if (k === 'arrowright') ui.cursor.x = Math.min(COLS - 1, ui.cursor.x + 1);
+  else if (k === 'arrowup') ui.cursor.y = Math.max(0, ui.cursor.y - 1);
+  else if (k === 'arrowdown') ui.cursor.y = Math.min(ROWS - 1, ui.cursor.y + 1);
+  else if (k === 'enter') { clickTile({ ...ui.cursor }); return; }
+  else if (k === 'a') pressButton('attack');
+  else if (k === 'q') pressButton('ability');
+  else if (k === ' ') { event.preventDefault(); pressButton('wait'); }
+  else if (k === 'escape') {
+    if (ui.mode === 'ability' || ui.mode === 'attack') setMode(movedFrom ? 'choose' : 'move');
+    else if (movedFrom) undoMove();
+  } else if (k === 'tab') {
+    event.preventDefault();
+    const units = alive(state, 'player').concat(alive(state, 'enemy'));
+    const idx = units.indexOf(ui.inspect);
+    ui.inspect = units[(idx + 1) % units.length];
+  }
+  const occupant = ui.cursor && unitAt(state, ui.cursor.x, ui.cursor.y);
+  if (occupant) ui.inspect = occupant;
+});
+
+// --- Screenshot presets ------------------------------------------------------
+// Staged through the real state (positions, damage, queue) so each render is
+// an honest mid-battle frame. Gated behind ?shot=; normal play never sees it.
+function stageShot(name) {
+  const place = (unitName, x, y, hp = null, level = null) => {
+    const unit = state.units.find((u) => u.name === unitName);
+    if (!unit) return null;
+    unit.x = x; unit.y = y; unit.px = x; unit.py = y;
+    if (hp !== null) unit.hp = hp;
+    if (level !== null) { unit.level = level; unit.xp = 40; }
+    return unit;
+  };
+  const focus = (unit, mode) => {
+    state.queue = [unit, ...state.queue.filter((u) => u !== unit && u.alive)];
+    state.turnIdx = 0;
+    state.queue.forEach((u, i) => { u.acted = i > 6; });
+    ui.inspect = unit;
+    ui.cursor = { x: unit.x, y: unit.y };
+    setMode(mode);
+  };
+
+  if (name === 'cover') {
+    state = createBattle(0, makeRng('cover'));
+    state.round = 2;
+    place('Bryn', 5, 4, 24, 2); place('Sable', 4, 6, 22); place('Wren', 3, 3, 20);
+    place('Odo', 2, 5, 18); place('Mira', 3, 6, 17);
+    const foes = state.units.filter((u) => u.side === 'enemy');
+    const spots = [[7, 4, 15], [8, 5, 22], [9, 4, 30], [10, 2, 19], [10, 6, 20], [7, 3, 9]];
+    foes.forEach((foe, i) => { foe.x = spots[i][0]; foe.y = spots[i][1]; foe.px = foe.x; foe.py = foe.y; foe.hp = spots[i][2]; });
+    log(state, 'Sable hits Raider for 7.');
+    log(state, 'Wren hits Brute for 6 — critical!');
+    focus(state.units.find((u) => u.name === 'Sable'), 'move');
+    ui.hover = { x: 6, y: 5 };
+  } else if (name === 'forecast') {
+    state = createBattle(1, makeRng('forecast'));
+    state.round = 3;
+    place('Bryn', 5, 4, 21, 3); place('Sable', 3, 3, 14, 2); place('Wren', 4, 6, 20, 2);
+    place('Odo', 6, 5, 15, 3); place('Mira', 5, 6, 20, 2);
+    const foes = state.units.filter((u) => u.side === 'enemy');
+    const spots = [[5, 3, 12], [7, 3, 19], [6, 3, 26], [2, 3, 10], [9, 3, 22], [3, 1, 20], [8, 1, 13], [6, 2, 31]];
+    foes.forEach((foe, i) => { foe.x = spots[i][0]; foe.y = spots[i][1]; foe.px = foe.x; foe.py = foe.y; foe.hp = spots[i][2]; });
+    log(state, 'Mira recovers 9 HP.');
+    log(state, 'Bryn hits Brute for 5.');
+    const odo = state.units.find((u) => u.name === 'Odo');
+    focus(odo, 'attack');
+    ui.forecast = foes[2];
+    ui.inspect = foes[2];
+    ui.hover = { x: foes[2].x, y: foes[2].y };
+  } else if (name === 'ability') {
+    state = createBattle(2, makeRng('ability'));
+    state.round = 4;
+    place('Bryn', 5, 4, 18, 4); place('Sable', 7, 4, 12, 3); place('Wren', 4, 4, 16, 3);
+    place('Odo', 6, 5, 11, 4); place('Mira', 5, 5, 14, 3);
+    const foes = state.units.filter((u) => u.side === 'enemy');
+    const spots = [[5, 2, 31], [4, 3, 20], [7, 3, 24], [3, 2, 9], [8, 2, 15], [3, 5, 8], [8, 5, 17], [6, 3, 6]];
+    foes.forEach((foe, i) => { foe.x = spots[i][0]; foe.y = spots[i][1]; foe.px = foe.x; foe.py = foe.y; foe.hp = spots[i][2]; });
+    log(state, 'Vesskar hits Bryn for 9.');
+    log(state, 'Mira uses Mend!');
+    const wren = state.units.find((u) => u.name === 'Wren');
+    focus(wren, 'ability');
+    ui.hover = { x: 6, y: 3 };
+    ui.volleyTiles = ui.volleyTiles; // volley diamond stays lit
+  } else if (name === 'victory') {
+    state = createBattle(2, makeRng('victory'));
+    state.round = 6;
+    state.kills = 7;
+    place('Bryn', 5, 3, 16, 5); place('Sable', 6, 4, 9, 4); place('Wren', 4, 5, 13, 4);
+    place('Odo', 7, 5, 8, 5); place('Mira', 5, 5, 15, 4);
+    for (const foe of state.units.filter((u) => u.side === 'enemy')) { foe.alive = false; foe.hp = 0; }
+    state.over = 'victory';
+    log(state, 'Vesskar falls to Bryn.');
+    log(state, 'The field is yours.');
+    ui.inspect = state.units[0];
+    refreshPrompt();
+  }
+}
+
+// --- Main loop ---------------------------------------------------------------
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  ui.t += dt;
+  if (ui.banner) {
+    ui.bannerT += dt;
+    if (ui.bannerT > 1.6) ui.banner = null;
+  }
+  ui.shake = Math.max(0, ui.shake - dt * 26);
+  for (const unit of state.units) unit.flash = Math.max(0, unit.flash - dt * 4);
+  ui.particles = ui.particles.filter((p) => (p.life -= dt) > 0);
+  for (const p of ui.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt; }
+  ui.floaters = ui.floaters.filter((f) => (f.life -= dt) > 0);
+  for (const f of ui.floaters) f.y -= dt * 34;
+  ui.projectiles = ui.projectiles.filter((p) => (p.life -= dt) > 0);
+  for (const p of ui.projectiles) { p.x += p.vx * dt; p.y += p.vy * dt; }
+  draw(ctx, state, ui);
+  requestAnimationFrame(frame);
+}
+
+// Read-only snapshot for automated play-testing.
+window.__ember = {
+  snapshot() {
+    const cur = current(state);
+    return {
+      map: state.mapIndex, round: state.round, over: state.over,
+      mode: ui.mode, busy: ui.busy,
+      reach: ui.reach ? [...ui.reach.keys()] : [],
+      targets: ui.targets ? ui.targets.map((u) => ({ name: u.name, x: u.x, y: u.y })) : [],
+      buttons: { ...ui.buttons },
+      current: cur ? { name: cur.name, side: cur.side, x: cur.x, y: cur.y } : null,
+      units: state.units.map((u) => ({
+        name: u.name, cls: u.cls, side: u.side, x: u.x, y: u.y,
+        hp: u.hp, maxHp: u.maxHp, alive: u.alive, level: u.level,
+      })),
+      log: [...state.log],
+    };
+  },
+};
+
+const shot = params.get('shot');
+if (shot) {
+  stageShot(shot);
+} else {
+  showBanner(state.map.name, state.map.objective);
+  beginTurn(generation);
+}
+requestAnimationFrame(frame);
