@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Emberfall Banner — a turn-based tactics campaign</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #12142e; height: 100%; overflow: hidden; }
+  #wrap { display: flex; align-items: center; justify-content: center; height: 100vh;
+          background: radial-gradient(120% 90% at 50% 0%, #2a2e55 0%, #12142e 72%); }
+  canvas#stage { width: min(100vw, 160vh); height: auto; aspect-ratio: 8 / 5; display: block;
+                 box-shadow: 0 18px 60px rgba(0,0,0,.55); border-radius: 6px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="stage" width="1280" height="800"></canvas></div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
