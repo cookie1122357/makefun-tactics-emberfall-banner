@@ -24,7 +24,7 @@ const ui = {
   hover: null, cursor: null, inspect: null, forecast: null,
   prompt: '', promptSub: '', buttons: {}, particles: [], floaters: [],
   projectiles: [], banner: null, bannerT: 0, shake: 0, help: false,
-  muted: false, busy: false, intent: [],
+  muted: false, busy: false, intent: [], screen: 'campaign', started: false,
 };
 let movedFrom = null;
 let generation = 0; // invalidates pending async turns after a restart
@@ -486,6 +486,14 @@ canvas.addEventListener('mousemove', (event) => {
   }
 });
 canvas.addEventListener('click', (event) => {
+  if (ui.screen !== 'battle') {
+    if (ui.screen === 'campaign' && !ui.started) {
+      ui.started = true; ui.screen = 'battle';
+      showBanner(state.map.name, state.map.objective);
+      beginTurn(generation);
+    } else ui.screen = ui.started ? 'battle' : 'campaign';
+    return;
+  }
   const pos = canvasPos(event);
   for (const button of BUTTONS) {
     if (pos.x >= button.x && pos.x <= button.x + button.w &&
@@ -501,6 +509,16 @@ canvas.addEventListener('click', (event) => {
 
 window.addEventListener('keydown', (event) => {
   const k = event.key.toLowerCase();
+  if (k === 'c') { ui.screen = ui.screen === 'campaign' ? (ui.started ? 'battle' : 'campaign') : 'campaign'; return; }
+  if (k === 'g') { ui.screen = ui.screen === 'heroes' ? (ui.started ? 'battle' : 'campaign') : 'heroes'; return; }
+  if (ui.screen !== 'battle') {
+    if ((k === 'enter' || k === ' ') && ui.screen === 'campaign' && !ui.started) {
+      ui.started = true; ui.screen = 'battle';
+      showBanner(state.map.name, state.map.objective);
+      beginTurn(generation);
+    } else if (k === 'escape') ui.screen = ui.started ? 'battle' : 'campaign';
+    return;
+  }
   if (k === 'h') { ui.help = !ui.help; return; }
   if (k === 'm') { ui.muted = !ui.muted; setMuted(ui.muted); return; }
   if (k === 'r') { restartMap(); return; }
@@ -533,6 +551,7 @@ window.addEventListener('keydown', (event) => {
 // Staged through the real state (positions, damage, queue) so each render is
 // an honest mid-battle frame. Gated behind ?shot=; normal play never sees it.
 function stageShot(name) {
+  ui.screen = 'battle'; ui.started = true;
   const place = (unitName, x, y, hp = null, level = null) => {
     const unit = state.units.find((u) => u.name === unitName);
     if (!unit) return null;
@@ -550,7 +569,26 @@ function stageShot(name) {
     setMode(mode);
   };
 
-  if (name === 'cover') {
+  if (name === 'heroes') {
+    state = createBattle(2, makeRng('heroes'));
+    const lv = { Bryn: [5, 65], Sable: [4, 80], Wren: [4, 45], Odo: [5, 90], Mira: [4, 55] };
+    for (const hero of state.units.filter((u) => u.side === 'player')) {
+      const [level, xp] = lv[hero.name];
+      hero.level = level; hero.xp = xp;
+      hero.maxHp += (level - 1) * 3; hero.hp = hero.maxHp;
+      hero.atk += level - 1; hero.def += Math.floor(level / 2);
+      if (level >= 3) hero.spd += 1;
+    }
+    ui.screen = 'heroes'; ui.started = true;
+    ui.inspect = state.units[0];
+  } else if (name === 'cover') {
+    // Cover = the campaign war-map title screen, party mustered, road lit.
+    state = createBattle(1, makeRng('cover'));
+    const lv = { Bryn: 3, Sable: 3, Wren: 2, Odo: 3, Mira: 2 };
+    for (const hero of state.units.filter((u) => u.side === 'player')) hero.level = lv[hero.name];
+    ui.screen = 'campaign'; ui.started = false;
+    ui.inspect = state.units[0];
+  } else if (name === 'battlecover') {
     // Cover = the night keep mid-fight: boss, crit pop, statuses, intent.
     state = createBattle(2, makeRng('cover'));
     state.round = 4;
@@ -644,7 +682,7 @@ window.__ember = {
   snapshot() {
     const cur = current(state);
     return {
-      map: state.mapIndex, round: state.round, over: state.over,
+      map: state.mapIndex, round: state.round, over: state.over, screen: ui.screen, started: ui.started,
       mode: ui.mode, busy: ui.busy,
       reach: ui.reach ? [...ui.reach.keys()] : [],
       targets: ui.targets ? ui.targets.map((u) => ({ name: u.name, x: u.x, y: u.y })) : [],
@@ -664,7 +702,7 @@ const shot = params.get('shot');
 if (shot) {
   stageShot(shot);
 } else {
-  showBanner(state.map.name, state.map.objective);
-  beginTurn(generation);
+  ui.screen = 'campaign';
+  ui.inspect = current(state);
 }
 requestAnimationFrame(frame);

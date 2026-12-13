@@ -26,23 +26,23 @@ export const TERRAIN = {
 export const CLASSES = {
   knight: {
     label: 'Knight', hp: 30, atk: 11, def: 6, move: 4, minR: 1, maxR: 1, spd: 5,
-    ability: { name: 'Shield Bash', cd: 3, kind: 'stun', desc: 'Strike an adjacent foe: 70% damage and it loses its next activation.' },
+    ability: { name: 'Shield Bash', cd: 3, kind: 'stun', desc: 'Adjacent foe: 70% damage, loses next activation.' },
   },
   scout: {
     label: 'Scout', hp: 22, atk: 9, def: 3, move: 6, minR: 1, maxR: 1, spd: 9,
-    ability: { name: 'Venom Edge', cd: 3, kind: 'poison', desc: 'Strike an adjacent foe and poison it: 4 damage at each activation, twice.' },
+    ability: { name: 'Venom Edge', cd: 3, kind: 'poison', desc: 'Adjacent foe: poisoned — 4 damage, twice.' },
   },
   archer: {
     label: 'Archer', hp: 20, atk: 10, def: 2, move: 5, minR: 2, maxR: 3, spd: 7,
-    ability: { name: 'Arrow Volley', cd: 4, kind: 'volley', desc: 'Rain arrows on a 3x3 area at range 2-3: 60% damage to every foe inside.' },
+    ability: { name: 'Arrow Volley', cd: 4, kind: 'volley', desc: '3x3 area at range 2-3: 60% damage to all foes.' },
   },
   mage: {
     label: 'Mage', hp: 18, atk: 13, def: 1, move: 4, minR: 2, maxR: 3, spd: 6,
-    ability: { name: 'Ember Nova', cd: 4, kind: 'nova', desc: 'Detonate a foe at range 2-3: full damage to it, half to foes beside it.' },
+    ability: { name: 'Ember Nova', cd: 4, kind: 'nova', desc: 'Foe at range 2-3: full damage, half beside it.' },
   },
   cleric: {
     label: 'Cleric', hp: 20, atk: 7, def: 3, move: 5, minR: 1, maxR: 2, spd: 8,
-    ability: { name: 'Mend', cd: 2, kind: 'heal', desc: 'Restore 12 HP to an ally within range 3 (or yourself).' },
+    ability: { name: 'Mend', cd: 2, kind: 'heal', desc: 'Restore 12 HP to an ally within range 3.' },
   },
   brute: {
     label: 'Brute', hp: 34, atk: 12, def: 5, move: 4, minR: 1, maxR: 1, spd: 4,
@@ -63,13 +63,53 @@ export const CLASSES = {
 };
 
 // The banner company: five named heroes who carry levels between maps.
+// Each carries named equipment whose bonus is folded into their stats by
+// the engine (weapon / armour / trinket), shown on the company screen.
 export const HEROES = [
-  { name: 'Bryn', cls: 'knight', hue: '#e8b64c' },
-  { name: 'Sable', cls: 'scout', hue: '#57c7a3' },
-  { name: 'Wren', cls: 'archer', hue: '#7fb069' },
-  { name: 'Odo', cls: 'mage', hue: '#9b7ede' },
-  { name: 'Mira', cls: 'cleric', hue: '#f2e6c9' },
+  { name: 'Bryn', cls: 'knight', hue: '#e8b64c', title: 'the Wall of Millbrook',
+    gear: { weapon: 'Oathkeeper Blade', armour: 'Gilded Tower Shield', trinket: 'Banner Charm', bonus: { def: 1 }, bonusText: '+1 DEF' } },
+  { name: 'Sable', cls: 'scout', hue: '#57c7a3', title: 'the Quiet Knife',
+    gear: { weapon: 'Twin Venom Fangs', armour: 'Mossweave Cloak', trinket: 'Swiftstep Boots', bonus: { spd: 1 }, bonusText: '+1 SPD' } },
+  { name: 'Wren', cls: 'archer', hue: '#7fb069', title: 'the Ford’s Eye',
+    gear: { weapon: 'Yew Longbow', armour: 'Pine-Leather Vest', trinket: 'Hawkfeather Quiver', bonus: { atk: 1 }, bonusText: '+1 ATK' } },
+  { name: 'Odo', cls: 'mage', hue: '#9b7ede', title: 'the Ember Sage',
+    gear: { weapon: 'Emberheart Staff', armour: 'Starstitched Robe', trinket: 'Cinder Lens', bonus: { atk: 1 }, bonusText: '+1 ATK' } },
+  { name: 'Mira', cls: 'cleric', hue: '#f2e6c9', title: 'the Dawn Mender',
+    gear: { weapon: 'Dawnspire Mace', armour: 'Pilgrim’s Mantle', trinket: 'Sunwell Phial', bonus: { hp: 3 }, bonusText: '+3 HP' } },
 ];
+
+// Skill trees: three tiers per class, unlocked at levels 2 / 3 / 5. The
+// effects are the real level-up growth the engine applies (ATK each level,
+// DEF on even levels, SPD every third), named per class so progression
+// reads as a build, not a number. Shown on the company screen (G) and as
+// mini-nodes in the battle panel.
+export const SKILL_TREES = {
+  knight: [
+    { lv: 2, name: 'Bulwark Stance', desc: '+1 ATK · +1 DEF' },
+    { lv: 3, name: 'Banner Charge', desc: '+1 ATK · +1 SPD' },
+    { lv: 5, name: 'Unbroken Wall', desc: '+1 ATK · +1 DEF' },
+  ],
+  scout: [
+    { lv: 2, name: 'Shadowstep', desc: '+1 ATK · +1 DEF' },
+    { lv: 3, name: 'Venom Mastery', desc: '+1 ATK · +1 SPD' },
+    { lv: 5, name: 'Ghost of the Ford', desc: '+1 ATK · +1 DEF' },
+  ],
+  archer: [
+    { lv: 2, name: 'Keen Sight', desc: '+1 ATK · +1 DEF' },
+    { lv: 3, name: 'Wind Reader', desc: '+1 ATK · +1 SPD' },
+    { lv: 5, name: 'Skyfall Volley', desc: '+1 ATK · +1 DEF' },
+  ],
+  mage: [
+    { lv: 2, name: 'Kindled Mind', desc: '+1 ATK · +1 DEF' },
+    { lv: 3, name: 'Ember Flow', desc: '+1 ATK · +1 SPD' },
+    { lv: 5, name: 'Living Conflagration', desc: '+1 ATK · +1 DEF' },
+  ],
+  cleric: [
+    { lv: 2, name: 'Gentle Dawn', desc: '+1 ATK · +1 DEF' },
+    { lv: 3, name: 'Swift Mercy', desc: '+1 ATK · +1 SPD' },
+    { lv: 5, name: 'Saint of the Banner', desc: '+1 ATK · +1 DEF' },
+  ],
+};
 
 // Three battles, dawn to night. `grid` rows use the TERRAIN alphabet;
 // `spawn` places heroes left-to-right in HEROES order; `foes` lists the
@@ -79,7 +119,7 @@ export const MAPS = [
     name: 'I · Millbrook Ford',
     objective: 'Rout the raiders holding the ford',
     sky: ['#f7c873', '#e88ca0', '#5b4a7a'],
-    ground: ['#8fbf6a', '#7cae58', '#6b9c4c'],
+    ground: ['#79b84a', '#67a63e', '#579636'], accent: '#ffd75e', mood: 'Dawn · river mist',
     grid: [
       '....FF..H...',
       '.FF.....FF..',
@@ -105,7 +145,7 @@ export const MAPS = [
     name: 'II · The Sunken Shrine',
     objective: 'Break the hexers\' ring around the shrine',
     sky: ['#e88ca0', '#8a5a8e', '#2e2a55'],
-    ground: ['#6fa287', '#5d8f74', '#4c7a63'],
+    ground: ['#4f9a72', '#3f8763', '#337354'], accent: '#ffb3d9', mood: 'Dusk · shrine glow',
     grid: [
       '..M..FF..M..',
       '.FF..SS..FF.',
@@ -132,7 +172,7 @@ export const MAPS = [
     name: 'III · Emberfall Keep',
     objective: 'Defeat Warlord Vesskar and take the keep',
     sky: ['#3a3f6e', '#23264a', '#12142e'],
-    ground: ['#5a6b8a', '#4c5d7d', '#3f506e'],
+    ground: ['#4a5f8f', '#3e5280', '#334670'], accent: '#ff9a3c', mood: 'Night · torchlight',
     grid: [
       'MM...TT...MM',
       'M....RR....M',

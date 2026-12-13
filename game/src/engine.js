@@ -3,7 +3,7 @@
 // and resolution, signature abilities, experience, and the enemy AI's
 // choice of move + target. main.js animates what this module decides.
 
-import { COLS, ROWS, TERRAIN, CLASSES, HEROES, MAPS } from './data.js';
+import { COLS, ROWS, TERRAIN, CLASSES, HEROES, MAPS, SKILL_TREES } from './data.js';
 
 export const key = (x, y) => x + ',' + y;
 export const inGrid = (x, y) => x >= 0 && y >= 0 && x < COLS && y < ROWS;
@@ -25,13 +25,18 @@ export function makeRng(seedText) {
 let nextId = 1;
 function makeUnit(spec, side) {
   const base = CLASSES[spec.cls];
+  const bonus = (spec.gear && spec.gear.bonus) || {};
+  const maxHp = base.hp + (bonus.hp || 0);
   return {
     id: nextId++, name: spec.name, cls: spec.cls, side,
     x: spec.x, y: spec.y, px: spec.x, py: spec.y,
-    maxHp: base.hp, hp: base.hp, atk: base.atk, def: base.def,
-    move: base.move, minR: base.minR, maxR: base.maxR, spd: base.spd,
+    maxHp, hp: maxHp,
+    atk: base.atk + (bonus.atk || 0), def: base.def + (bonus.def || 0),
+    move: base.move, minR: base.minR, maxR: base.maxR,
+    spd: base.spd + (bonus.spd || 0),
     level: 1, xp: 0, cd: 0, poison: 0, stunned: false, boss: !!base.boss,
-    hue: spec.hue || null, alive: true, acted: false, flash: 0, lunge: 0,
+    hue: spec.hue || null, title: spec.title || null, gear: spec.gear || null,
+    alive: true, acted: false, flash: 0, lunge: 0,
   };
 }
 
@@ -158,6 +163,8 @@ function gainXp(state, unit, amount, events) {
     if (unit.level % 3 === 0) unit.spd += 1;
     events.push({ type: 'levelup', unit });
     log(state, unit.name + ' reaches level ' + unit.level + '!');
+    const node = (SKILL_TREES[unit.cls] || []).find((n) => n.lv === unit.level);
+    if (node) log(state, unit.name + ' unlocks ' + node.name + ' (' + node.desc + ')');
   }
 }
 

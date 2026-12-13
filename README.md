@@ -9,22 +9,26 @@ An original, offline canvas tactics game built for the
 No libraries, no image or sound files — every pine, banner and arrow is
 drawn and synthesized in code.
 
-**A 3-chapter campaign (Ford → Shrine → Keep) where 5 named heroes carry
-XP and levels between battles. You fight on speed-ordered turns with full
-hit/crit/counter forecasts (math breakdown included), terrain that changes
-the numbers (cover, high ground, healing forts, river chokepoints), and an
-AI whose intent is drawn on the board — it visibly hunts your healer and
-finishes the wounded. Every pixel and sound is generated in code, zero
-assets.**
+**A 3-chapter campaign (Ford → Shrine → Keep) that opens on a painted
+war-map and a company screen: 5 named heroes with titles, named equipment
+(weapon / armour / trinket, real stat bonuses) and 3-tier skill trees
+unlocked at levels 2/3/5, carrying XP and levels between battles. You
+fight on speed-ordered turns with full hit/crit/counter forecasts (math
+breakdown included), terrain that changes the numbers (cover, high
+ground, healing forts, river chokepoints), and an AI whose intent is
+drawn on the board — it visibly hunts your healer and finishes the
+wounded. Every pixel and sound is generated in code, zero assets.**
 
-**3-map campaign (dawn ford → dusk shrine → night keep) · 5 named heroes
-(knight / scout / archer / mage / cleric) with levels carried between
-battles · speed-ordered turn queue shown on screen · terrain that matters
-(pinewood cover, high-ground range, healing forts, rivers and bridges) ·
-combat forecast with hit / crit / counter · 5 signature abilities
-(stun, poison, arrow volley, ember nova, mend) · enemy AI that focuses
-the wounded, hunts your cleric and holds defensive ground · fully
-procedural art & synthesized audio, zero assets, offline.**
+**Campaign war-map title screen + company roster screen · 3-map campaign
+(dawn ford → dusk shrine → night keep) · 5 named heroes (knight / scout /
+archer / mage / cleric) with titles, equipment sets and 3-tier skill
+trees, levels carried between battles · speed-ordered turn queue ·
+terrain that matters (pinewood cover, high-ground range, healing forts,
+rivers and bridges) · combat forecast with hit / crit / counter math ·
+5 signature abilities (stun, poison, arrow volley, ember nova, mend) ·
+enemy-intent AI arrows previewing the real plan · painted-miniature
+units, torch-lit boards, procedural art & synthesized audio, zero
+assets, offline.**
 
 How to play, in four lines: units activate fastest-first (watch the
 TURN ORDER strip); on a hero's activation click a teal tile to move,
@@ -54,12 +58,16 @@ node serve.ts        # http://localhost:8081
 
 Keys: mouse move/attack/inspect · arrows + Enter cursor play ·
 A attack · Q ability · Space wait · Esc undo · Tab inspect ·
-H help · M mute · R restart map.
+C campaign map · G company (equipment + skill trees) · H help ·
+M mute · R restart map. The game opens on the campaign map;
+click or press Enter to begin.
 
 ## Layout
 
 - `game/` — the static game (`index.html` + ES modules in `game/src/`:
-  data, rules engine + enemy AI, renderer, audio, orchestration).
+  data (classes, maps, equipment, skill trees), rules engine + enemy AI,
+  renderer (battlefield, campaign map, company screen), audio,
+  orchestration).
 - `screenshots/` — real renders of the game (scripted states, `?shot=`).
 - `main.ts` — Node 22 hand-in: copies `game/` + `screenshots/` to the
   output dir and writes `dossier.json` via `vendor/makefun-game.ts`.
